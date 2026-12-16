@@ -5,6 +5,7 @@ import {
   Code2,
   FileCode2,
   FileJson,
+  FolderGit2,
   FolderOpen,
   Lock,
   ShieldCheck,
@@ -14,13 +15,14 @@ import {
 import { AssetsExplorer } from "./components/AssetsExplorer";
 import { ConversionHub } from "./components/ConversionHub";
 import { ManifestInspector } from "./components/ManifestInspector";
+import { OpenSourceReposView } from "./components/OpenSourceReposView";
 import { SecurityAuditView } from "./components/SecurityAuditView";
 import { SourceExplorer } from "./components/SourceExplorer";
 import { parseApkBuffer } from "./lib/apk/analyzer";
 import { createSampleApkBuffer } from "./lib/apk/sampleApk";
 import type { ParsedApkResult } from "./lib/apk/types";
 
-type ActiveTab = "conversions" | "source" | "manifest" | "assets" | "security";
+type ActiveTab = "conversions" | "source" | "manifest" | "assets" | "security" | "repos";
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -39,6 +41,7 @@ export function App() {
   const [rawBytes, setRawBytes] = useState<Uint8Array | null>(null);
   const [result, setResult] = useState<ParsedApkResult | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("conversions");
+  const [showStandaloneRepos, setShowStandaloneRepos] = useState(false);
 
   const processApkBytes = useCallback(
     async (fileName: string, bytes: Uint8Array, isSample = false) => {
@@ -99,6 +102,7 @@ export function App() {
               setResult(null);
               setRawBytes(null);
               setErrorMsg(null);
+              setShowStandaloneRepos(false);
             }}
             className="flex items-center gap-2.5 text-left cursor-pointer"
           >
@@ -122,6 +126,24 @@ export function App() {
               <Lock className="h-3.5 w-3.5 text-[#1F78FF]" />
               100% Client-Side Processing
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (result) {
+                  setActiveTab("repos");
+                } else {
+                  setShowStandaloneRepos((prev) => !prev);
+                }
+              }}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium ring-1 transition-colors cursor-pointer ${
+                (result && activeTab === "repos") || (!result && showStandaloneRepos)
+                  ? "bg-[#E5F0FF] text-[#1F78FF] ring-[#BFDBFE]"
+                  : "bg-white text-[#151515] ring-[#EDEDED] hover:bg-[#F5F5F5]"
+              }`}
+            >
+              <FolderGit2 className="h-3.5 w-3.5" />
+              RE Repos (4)
+            </button>
             <button
               type="button"
               onClick={handleLoadSample}
@@ -180,8 +202,13 @@ export function App() {
             </div>
           )}
 
+          {/* Standalone Open-Source RE Repos Explorer */}
+          {!result && !isParsing && showStandaloneRepos && (
+            <OpenSourceReposView />
+          )}
+
           {/* Empty State / Landing */}
-          {!result && !isParsing && (
+          {!result && !isParsing && !showStandaloneRepos && (
             <div className="space-y-10">
               <div className="max-w-3xl space-y-3 pt-2">
                 <div className="inline-flex items-center gap-1.5 rounded-full bg-[#E5F0FF] px-2.5 py-0.5 text-xs font-medium text-[#1F78FF]">
@@ -350,6 +377,7 @@ export function App() {
                     { id: "manifest", label: "Manifest & XML" },
                     { id: "assets", label: `Assets & Files (${result.totalEntries})` },
                     { id: "security", label: `Security & Audit (${result.findings.length})` },
+                    { id: "repos", label: "Open-Source RE Repos (4)" },
                   ] as Array<{ id: ActiveTab; label: string }>
                 ).map((tab) => (
                   <button
@@ -392,6 +420,12 @@ export function App() {
                 />
               )}
               {activeTab === "security" && <SecurityAuditView result={result} />}
+              {activeTab === "repos" && (
+                <OpenSourceReposView
+                  apkFileName={result.fileName}
+                  packageName={result.manifest.packageName}
+                />
+              )}
             </div>
           )}
         </div>
