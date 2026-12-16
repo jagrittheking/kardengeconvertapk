@@ -1,13 +1,15 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   CheckCircle2,
   Code2,
+  Cpu,
   FileCode2,
   FileJson,
   FolderGit2,
   FolderOpen,
   Lock,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Upload,
@@ -15,14 +17,29 @@ import {
 import { AssetsExplorer } from "./components/AssetsExplorer";
 import { ConversionHub } from "./components/ConversionHub";
 import { ManifestInspector } from "./components/ManifestInspector";
+import { NativeSourceView } from "./components/NativeSourceView";
 import { OpenSourceReposView } from "./components/OpenSourceReposView";
 import { SecurityAuditView } from "./components/SecurityAuditView";
 import { SourceExplorer } from "./components/SourceExplorer";
 import { parseApkBuffer } from "./lib/apk/analyzer";
+import { extractManifestMetadata } from "./lib/apk/axml";
+import {
+  checkNativeEngineHealth,
+  getDefaultEngineBaseUrl,
+  runNativeDecompile,
+  type NativeDecompileResult,
+  type NativeEngineHealth,
+} from "./lib/apk/nativeEngine";
 import { createSampleApkBuffer } from "./lib/apk/sampleApk";
 import type { ParsedApkResult } from "./lib/apk/types";
 
-type ActiveTab = "conversions" | "source" | "manifest" | "assets" | "security" | "repos";
+type ActiveTab =
+  | "conversions"
+  | "source"
+  | "manifest"
+  | "assets"
+  | "security"
+  | "repos";
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -43,9 +60,34 @@ export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("conversions");
   const [showStandaloneRepos, setShowStandaloneRepos] = useState(false);
 
+  // Native engine (local compiled repos/jadx + repos/apktool)
+  const [engineUrl, setEngineUrl] = useState<string>(() => getDefaultEngineBaseUrl());
+  const [engineHealth, setEngineHealth] = useState<NativeEngineHealth | null>(null);
+  const [showEngineConfig, setShowEngineConfig] = useState(false);
+  const [nativeResult, setNativeResult] = useState<NativeDecompileResult | null>(null);
+  const [nativeRunning, setNativeRunning] = useState(false);
+  const [nativeError, setNativeError] = useState<string | null>(null);
+  const [sourceEngineTab, setSourceEngineTab] = useState<"native" | "browser">("native");
+
+  const probeEngine = useCallback(async (url: string) => {
+    const health = await checkNativeEngineHealth(url.replace(/\/+$/, ""));
+    setEngineHealth(health);
+    return health;
+  }, []);
+
+  useEffect(() => {
+    probeEngine(engineUrl);
+  }, [engineUrl, probeEngine]);
+
+  const nativeToolsReady = Boolean(
+    engineHealth && (engineHealth.tools.jadx.installed || engineHealth.tools.apktool.installed),
+  );
+
   const processApkBytes = useCallback(
     async (fileName: string, bytes: Uint8Array, isSample = false) => {
       setErrorMsg(null);
+      setNativeError(null);
+      setNativeResult(null);
       setIsParsing(true);
       setProgressStage("Initializing APK parser...");
       setProgressPct(5);
@@ -60,6 +102,33 @@ export function App() {
         setRawBytes(bytes);
         setResult(parsed);
         setActiveTab("conversions");
+
+        // Automatically run real JADX + Apktool if local native engine is online
+        const cleanUrl = engineUrl.replace(/\/+$/, "");
+        const health = await checkNativeEngineHealth(cleanUrl);
+        setEngineHealth(health);
+        if (health && (health.tools.jadx.installed || health.tools.apktool.installed)) {
+          setNativeRunning(true);
+          runNativeDecompile(cleanUrl, fileName, bytes)
+            .then((nativeRes) => {
+              setNativeResult(nativeRes);
+              setSourceEngineTab("native");
+              if (nativeRes.manifestXml) {
+                const updatedManifest = extractManifestMetadata(nativeRes.manifestXml);
+                setResult((prev) =>
+                  prev ? { ...prev, manifest: updatedManifest } : prev,
+                );
+              }
+            })
+            .catch((err) => {
+              setNativeError(
+                err instanceof Error ? err.message : "Native decompiler error",
+              );
+            })
+            .finally(() => {
+              setNativeRunning(false);
+            });
+        }
       } catch (err) {
         setErrorMsg(
           err instanceof Error
@@ -70,7 +139,7 @@ export function App() {
         setIsParsing(false);
       }
     },
-    [],
+    [engineUrl],
   );
 
   const handleFiles = useCallback(
@@ -88,8 +157,9 @@ export function App() {
     await processApkBytes("sample-converter-demo.apk", sampleBytes, true);
   }, [processApkBytes]);
 
-  const totalClasses =
-    result?.dexFiles.reduce((acc, d) => acc + d.classCount, 0) ?? 0;
+  const totalClasses = nativeResult?.jadx?.javaCount
+    ? nativeResult.jadx.javaCount
+    : result?.dexFiles.reduce((acc, d) => acc + d.classCount, 0) ?? 0;
 
   return (
     <div className="min-h-screen flex flex-col bg-white text-[#151515]">
@@ -101,6 +171,7 @@ export function App() {
             onClick={() => {
               setResult(null);
               setRawBytes(null);
+              setNativeResult(null);
               setErrorMsg(null);
               setShowStandaloneRepos(false);
             }}
@@ -122,10 +193,18 @@ export function App() {
           </button>
 
           <div className="flex items-center gap-2">
-            <span className="hidden md:inline-flex items-center gap-1.5 type-body-sm text-[#757575] mr-2">
-              <Lock className="h-3.5 w-3.5 text-[#1F78FF]" />
-              100% Client-Side Processing
-            </span>
+            <button
+              type="button"
+              onClick={() => setShowEngineConfig((v) => !v)}
+              className={`hidden md:inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium ring-1 transition-colors cursor-pointer ${
+                nativeToolsReady
+                  ? "bg-[#ECFDF5] text-[#047857] ring-[#A7F3D0]"
+                  : "bg-[#FAFAFA] text-[#757575] ring-[#EDEDED] hover:text-[#151515]"
+              }`}
+            >
+              <Cpu className="h-3.5 w-3.5" />
+              {nativeToolsReady ? "JADX + Apktool Online" : "Browser Engine"}
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -176,6 +255,42 @@ export function App() {
         </div>
       </header>
 
+      {/* Optional Native Engine Config Drawer */}
+      {showEngineConfig && (
+        <div className="border-b border-[#EDEDED] bg-[#FAFAFA] py-3">
+          <div className="container-7xl flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+            <div className="space-y-1">
+              <div className="font-medium text-[#151515] flex items-center gap-2">
+                <Lock className="h-3.5 w-3.5 text-[#1F78FF]" />
+                Native Decompiler Backend (<code>repos/jadx</code> &amp; <code>repos/apktool</code>)
+              </div>
+              <p className="text-[#757575]">
+                {nativeToolsReady
+                  ? `Connected! JADX (${engineHealth?.tools.jadx.installed ? "ready" : "missing"}) & Apktool (${engineHealth?.tools.apktool.installed ? "ready" : "missing"}) run automatically on uploaded APKs.`
+                  : "Running in Browser-only mode. To run real compiled JADX + Apktool locally, start the companion server: npm run build:tools && npm run server"}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={engineUrl}
+                onChange={(e) => setEngineUrl(e.target.value)}
+                placeholder="http://localhost:4177"
+                className="h-8 w-52 rounded-lg bg-white px-2.5 type-code text-[#151515] ring-1 ring-[#EDEDED]"
+              />
+              <button
+                type="button"
+                onClick={() => probeEngine(engineUrl)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-white px-3 font-medium text-[#151515] ring-1 ring-[#EDEDED] hover:bg-[#F5F5F5] cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Test
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Main */}
       <main className="flex-1 py-8">
         <div className="container-7xl space-y-8">
@@ -203,23 +318,23 @@ export function App() {
           )}
 
           {/* Standalone Open-Source RE Repos Explorer */}
-          {!result && !isParsing && showStandaloneRepos && (
-            <OpenSourceReposView />
-          )}
+          {!result && !isParsing && showStandaloneRepos && <OpenSourceReposView />}
 
           {/* Empty State / Landing */}
           {!result && !isParsing && !showStandaloneRepos && (
             <div className="space-y-10">
               <div className="max-w-3xl space-y-3 pt-2">
                 <div className="inline-flex items-center gap-1.5 rounded-full bg-[#E5F0FF] px-2.5 py-0.5 text-xs font-medium text-[#1F78FF]">
-                  In-Browser Binary AXML, DEX &amp; Resource Engine
+                  {nativeToolsReady
+                    ? "Native JADX + Apktool Connected • Browser Fallback Ready"
+                    : "In-Browser Binary AXML, DEX & Resource Engine"}
                 </div>
                 <h1 className="type-h1 text-[#151515]">
                   Turn any <span className="font-mono text-[0.9em]">.apk</span> into open-source code, manifests, assets &amp; audit reports.
                 </h1>
                 <p className="type-body-md text-[#757575] max-w-2xl">
                   Drop an Android package below to decompile Dalvik bytecode into Java and Smali, decode binary{" "}
-                  <code>AndroidManifest.xml</code>, extract icons and assets, and download everything directly—no server uploads, no file size caps.
+                  <code>AndroidManifest.xml</code>, extract icons and assets, and browse the upstream open-source tools (JADX, Apktool, Ghidra, Frida).
                 </p>
               </div>
 
@@ -285,7 +400,7 @@ export function App() {
                     {
                       icon: FileCode2,
                       title: "APK → Java & Dalvik Smali",
-                      desc: "Parses classes*.dex string, type, proto, field, and method tables and disassembles Dalvik opcodes.",
+                      desc: "Decompiles via real JADX + Apktool when connected locally, or instant client-side DEX parsing anywhere.",
                     },
                     {
                       icon: FileJson,
@@ -304,8 +419,8 @@ export function App() {
                     },
                     {
                       icon: CheckCircle2,
-                      title: "APK → Standard ZIP & JSON Metadata",
-                      desc: "Repackage any APK into a universal .zip or export complete structured package telemetry as JSON/Markdown.",
+                      title: "Open-Source RE Repositories",
+                      desc: "Browse exact upstream code of JADX, Apktool, Ghidra, and Frida right inside the web app.",
                     },
                   ].map((item) => {
                     const Icon = item.icon;
@@ -346,6 +461,16 @@ export function App() {
                         Sample APK
                       </span>
                     )}
+                    {nativeRunning && (
+                      <span className="type-code rounded bg-[#FFFBEB] px-2 py-0.5 text-[11px] text-[#B45309]">
+                        Running JADX + Apktool...
+                      </span>
+                    )}
+                    {nativeResult && (
+                      <span className="type-code rounded bg-[#ECFDF5] px-2 py-0.5 text-[11px] text-[#047857]">
+                        JADX + Apktool Ready
+                      </span>
+                    )}
                     {result.frameworks.map((fw) => (
                       <span
                         key={fw.name}
@@ -357,7 +482,9 @@ export function App() {
                   </div>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-1 type-code text-[#757575]">
                     <span>{result.manifest.packageName}</span>
-                    <span>v{result.manifest.versionName} ({result.manifest.versionCode})</span>
+                    <span>
+                      v{result.manifest.versionName} ({result.manifest.versionCode})
+                    </span>
                     <span>{formatFileSize(result.fileSize)}</span>
                     <span>{result.totalEntries} files</span>
                     <span>Parsed in {result.parseDurationMs} ms</span>
@@ -367,6 +494,12 @@ export function App() {
                   SHA-256: {result.sha256.slice(0, 16)}…
                 </div>
               </div>
+
+              {nativeError && (
+                <div className="rounded-xl bg-[#FFFBEB] p-3.5 ring-1 ring-[#FDE68A] text-xs text-[#B45309]">
+                  Native JADX/Apktool run note: {nativeError} (browser parser results remain available below).
+                </div>
+              )}
 
               {/* Tabs */}
               <div className="flex items-center gap-1 overflow-x-auto border-b border-[#EDEDED] pb-px">
@@ -400,14 +533,51 @@ export function App() {
                 <ConversionHub
                   result={result}
                   rawApkBytes={rawBytes}
+                  nativeResult={nativeResult}
+                  engineBaseUrl={engineUrl.replace(/\/+$/, "")}
                   onNavigateTab={(t) => setActiveTab(t)}
                 />
               )}
               {activeTab === "source" && (
-                <SourceExplorer
-                  dexFiles={result.dexFiles}
-                  packageName={result.manifest.packageName}
-                />
+                <div className="space-y-4">
+                  {nativeResult && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSourceEngineTab("native")}
+                        className={`h-8 rounded-lg px-3 text-xs font-medium ring-1 cursor-pointer ${
+                          sourceEngineTab === "native"
+                            ? "bg-[#151515] text-white ring-[#151515]"
+                            : "bg-white text-[#151515] ring-[#EDEDED]"
+                        }`}
+                      >
+                        Native JADX &amp; Apktool
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSourceEngineTab("browser")}
+                        className={`h-8 rounded-lg px-3 text-xs font-medium ring-1 cursor-pointer ${
+                          sourceEngineTab === "browser"
+                            ? "bg-[#151515] text-white ring-[#151515]"
+                            : "bg-white text-[#151515] ring-[#EDEDED]"
+                        }`}
+                      >
+                        Browser DEX Disassembler
+                      </button>
+                    </div>
+                  )}
+                  {nativeResult && sourceEngineTab === "native" ? (
+                    <NativeSourceView
+                      nativeResult={nativeResult}
+                      engineBaseUrl={engineUrl.replace(/\/+$/, "")}
+                    />
+                  ) : (
+                    <SourceExplorer
+                      dexFiles={result.dexFiles}
+                      packageName={result.manifest.packageName}
+                    />
+                  )}
+                </div>
               )}
               {activeTab === "manifest" && (
                 <ManifestInspector manifest={result.manifest} />
@@ -435,9 +605,11 @@ export function App() {
       <footer className="border-t border-[#EDEDED] py-5 bg-white">
         <div className="container-7xl flex flex-col sm:flex-row items-center justify-between gap-2 type-body-sm text-[#757575]">
           <span>
-            kardengeconvertapk — Client-side APK decompiler, AXML decoder &amp; archive converter.
+            kardengeconvertapk — Client-side &amp; local-native APK decompiler, AXML decoder &amp; RE repository explorer.
           </span>
-          <span className="type-code">All processing stays in your browser.</span>
+          <span className="type-code">
+            {nativeToolsReady ? "Native JADX + Apktool active" : "Browser mode active"}
+          </span>
         </div>
       </footer>
     </div>

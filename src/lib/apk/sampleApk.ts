@@ -273,19 +273,43 @@ function buildSampleAxml(): Uint8Array {
 }
 
 function buildSampleResourcesArsc(): Uint8Array {
-  const pool = buildUtf8StringPoolChunk([
+  const globalPool = buildUtf8StringPoolChunk([
     "Sample Converter Demo",
     "https://kardengeconvertapk.vercel.app",
     "Ready",
   ]);
-  const totalSize = 12 + pool.length;
+  const typeStrings = buildUtf8StringPoolChunk(["string"]);
+  const keyStrings = buildUtf8StringPoolChunk(["app_name"]);
+
+  // RES_TABLE_PACKAGE_TYPE header is 288 bytes (12 + 256 pkgName + 5*4)
+  const pkgHeaderSize = 288;
+  const pkgChunkSize = pkgHeaderSize + typeStrings.length + keyStrings.length;
+  const pkgBuf = new Uint8Array(pkgChunkSize);
+  const pkgDv = new DataView(pkgBuf.buffer);
+  pkgDv.setUint16(0, 0x0200, true); // RES_TABLE_PACKAGE_TYPE
+  pkgDv.setUint16(2, pkgHeaderSize, true);
+  pkgDv.setUint32(4, pkgChunkSize, true);
+  pkgDv.setUint32(8, 0x7f, true); // package id
+  const pkgName = "dev.kardenge.sampleapp";
+  for (let i = 0; i < pkgName.length; i++) {
+    pkgDv.setUint16(12 + i * 2, pkgName.charCodeAt(i), true);
+  }
+  pkgDv.setUint32(268, pkgHeaderSize, true); // typeStrings offset
+  pkgDv.setUint32(272, 1, true); // lastPublicType
+  pkgDv.setUint32(276, pkgHeaderSize + typeStrings.length, true); // keyStrings offset
+  pkgDv.setUint32(280, 1, true); // lastPublicKey
+  pkgBuf.set(typeStrings, pkgHeaderSize);
+  pkgBuf.set(keyStrings, pkgHeaderSize + typeStrings.length);
+
+  const totalSize = 12 + globalPool.length + pkgChunkSize;
   const out = new Uint8Array(totalSize);
   const dv = new DataView(out.buffer);
   dv.setUint16(0, 0x0002, true); // RES_TABLE_TYPE
   dv.setUint16(2, 12, true);
   dv.setUint32(4, totalSize, true);
   dv.setUint32(8, 1, true); // packageCount
-  out.set(pool, 12);
+  out.set(globalPool, 12);
+  out.set(pkgBuf, 12 + globalPool.length);
   return out;
 }
 
@@ -422,6 +446,32 @@ function buildSampleDex(): Uint8Array {
     ...encodeUleb128(0x0001),
     ...encodeUleb128(syncCodeOff),
   ]);
+  align4();
+
+  // map_list (required by strict DEX readers like jadx & dexlib2/apktool)
+  const mapItems: Array<[number, number, number]> = [
+    [0x0000, 1, 0], // TYPE_HEADER_ITEM
+    [0x0001, strings.length, stringIdsOff], // TYPE_STRING_ID_ITEM
+    [0x0002, typeStrings.length, typeIdsOff], // TYPE_TYPE_ID_ITEM
+    [0x0003, protoCount, protoIdsOff], // TYPE_PROTO_ID_ITEM
+    [0x0004, fieldCount, fieldIdsOff], // TYPE_FIELD_ID_ITEM
+    [0x0005, methodCount, methodIdsOff], // TYPE_METHOD_ID_ITEM
+    [0x0006, classCount, classDefsOff], // TYPE_CLASS_DEF_ITEM
+    [0x2001, 2, onCreateCodeOff], // TYPE_CODE_ITEM
+    [0x2002, strings.length, stringOffsets[0]], // TYPE_STRING_DATA_ITEM
+    [0x2000, 2, mainClassDataOff], // TYPE_CLASS_DATA_ITEM
+  ];
+  const mapOff = dataCursor;
+  mapItems.push([0x1000, 1, mapOff]); // TYPE_MAP_LIST
+  pushBytes([
+    ...encodeU32(mapItems.length),
+    ...mapItems.flatMap(([type, size, off]) => [
+      ...encodeU16(type),
+      ...encodeU16(0),
+      ...encodeU32(size),
+      ...encodeU32(off),
+    ]),
+  ]);
 
   const fileSize = dataCursor;
   const out = new Uint8Array(fileSize);
@@ -433,6 +483,7 @@ function buildSampleDex(): Uint8Array {
   dv.setUint32(32, fileSize, true);
   dv.setUint32(36, headerSize, true);
   dv.setUint32(40, 0x12345678, true); // ENDIAN_CONSTANT
+  dv.setUint32(52, mapOff, true); // map_off
   dv.setUint32(56, strings.length, true);
   dv.setUint32(60, stringIdsOff, true);
   dv.setUint32(64, typeStrings.length, true);

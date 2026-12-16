@@ -1,3 +1,4 @@
 repos
+.cache
 node_modules
 .git

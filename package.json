@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "server": "node server/engine.mjs",
+    "dev:full": "node server/engine.mjs & vite",
+    "build:tools": "bash scripts/build-tools.sh",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
