@@ -4,8 +4,8 @@ export interface NativeEngineHealth {
   tools: {
     jadx: { installed: boolean; path: string | null };
     apktool: { installed: boolean; path: string | null };
-    ghidra: { repoCloned: boolean; path: string | null };
-    frida: { repoCloned: boolean; path: string | null };
+    ghidra: { installed: boolean; path: string | null };
+    frida: { installed: boolean; path: string | null };
   };
 }
 
@@ -24,12 +24,40 @@ export interface NativeToolStats {
   smaliCount?: number;
 }
 
+export interface GhidraNativeReport {
+  code: number;
+  durationMs: number;
+  processorSpecs: string[];
+  libraryCount: number;
+  libraries: Array<{
+    path: string;
+    size: number;
+    elfHeader: string;
+    jniExports: string[];
+    totalExports: number;
+  }>;
+  reportText: string;
+}
+
+export interface FridaEngineOutput {
+  code: number;
+  durationMs: number;
+  version: string | null;
+  devicesOutput: string;
+  packageName: string;
+  targetClasses: string[];
+  hookScript: string;
+  traceCommand: string;
+}
+
 export interface NativeDecompileResult {
   ok: boolean;
   jobId: string;
   fileName: string;
   jadx: NativeToolStats | null;
   apktool: NativeToolStats | null;
+  ghidraNative: GhidraNativeReport;
+  frida: FridaEngineOutput;
   manifestXml: string | null;
   apktoolYml: string | null;
   javaFiles: NativeDecompileFile[];
@@ -40,7 +68,7 @@ export function getDefaultEngineBaseUrl(): string {
   if (typeof window === "undefined") return "";
   const host = window.location.hostname;
   if (host === "localhost" || host === "127.0.0.1") {
-    return ""; // Vite dev proxy handles /api/* -> localhost:4177
+    return ""; // Same-origin on :4177 or Vite proxy on :5173
   }
   return "http://localhost:4177";
 }

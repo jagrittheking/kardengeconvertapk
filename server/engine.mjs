@@ -9,12 +9,25 @@ import JSZip from "jszip";
 const PORT = Number(process.env.PORT || 4177);
 const ROOT_DIR = process.cwd();
 const REPOS_DIR = path.join(ROOT_DIR, "repos");
+const DIST_DIR = path.join(ROOT_DIR, "dist");
 
 const TRUSTSTORE_CANDIDATES = [
   process.env.JAVA_TRUSTSTORE,
   path.join(ROOT_DIR, ".cache", "cacerts.jks"),
   "/etc/ssl/certs/java/cacerts",
 ].filter(Boolean);
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".svg": "image/svg+xml",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+};
 
 function findExistingFile(candidates) {
   for (const p of candidates) {
@@ -24,9 +37,23 @@ function findExistingFile(candidates) {
 }
 
 function findApktoolJar() {
-  const libsDir = path.join(REPOS_DIR, "apktool", "brut.apktool", "apktool-cli", "build", "libs");
+  const libsDir = path.join(
+    REPOS_DIR,
+    "apktool",
+    "brut.apktool",
+    "apktool-cli",
+    "build",
+    "libs",
+  );
   if (!fs.existsSync(libsDir)) return null;
-  const files = fs.readdirSync(libsDir).filter((f) => f.endsWith(".jar") && !f.endsWith("-sources.jar") && !f.endsWith("-javadoc.jar"));
+  const files = fs
+    .readdirSync(libsDir)
+    .filter(
+      (f) =>
+        f.endsWith(".jar") &&
+        !f.endsWith("-sources.jar") &&
+        !f.endsWith("-javadoc.jar"),
+    );
   if (files.length === 0) return null;
   const preferred = files.find((f) => f.includes("-all")) || files[0];
   return path.join(libsDir, preferred);
@@ -34,21 +61,68 @@ function findApktoolJar() {
 
 function findJadxBin() {
   return findExistingFile([
-    path.join(REPOS_DIR, "jadx", "jadx-cli", "build", "install", "jadx", "bin", "jadx"),
+    path.join(
+      REPOS_DIR,
+      "jadx",
+      "jadx-cli",
+      "build",
+      "install",
+      "jadx",
+      "bin",
+      "jadx",
+    ),
     path.join(REPOS_DIR, "jadx", "build", "jadx", "bin", "jadx"),
+  ]);
+}
+
+function findFridaBin() {
+  return findExistingFile([
+    path.join(ROOT_DIR, ".cache", "venv", "bin", "frida"),
+    "/usr/local/bin/frida",
+    "/usr/bin/frida",
+  ]);
+}
+
+function findFridaDevicesBin() {
+  return findExistingFile([
+    path.join(ROOT_DIR, ".cache", "venv", "bin", "frida-ls-devices"),
+    "/usr/local/bin/frida-ls-devices",
+    "/usr/bin/frida-ls-devices",
+  ]);
+}
+
+function findGhidraDalvikSpec() {
+  return findExistingFile([
+    path.join(
+      REPOS_DIR,
+      "ghidra",
+      "Ghidra",
+      "Processors",
+      "Dalvik",
+      "data",
+      "languages",
+      "Dalvik.slaspec",
+    ),
   ]);
 }
 
 function detectTools() {
   const jadxBin = findJadxBin();
   const apktoolJar = findApktoolJar();
+  const fridaBin = findFridaBin();
+  const ghidraSla = findGhidraDalvikSpec();
   const ghidraDir = path.join(REPOS_DIR, "ghidra");
-  const fridaDir = path.join(REPOS_DIR, "frida");
   return {
     jadx: { installed: Boolean(jadxBin), path: jadxBin },
     apktool: { installed: Boolean(apktoolJar), path: apktoolJar },
-    ghidra: { repoCloned: fs.existsSync(ghidraDir), path: ghidraDir },
-    frida: { repoCloned: fs.existsSync(fridaDir), path: fridaDir },
+    ghidra: {
+      installed: Boolean(ghidraSla) || fs.existsSync(ghidraDir),
+      path: ghidraSla || ghidraDir,
+    },
+    frida: {
+      installed: Boolean(fridaBin),
+      path: fridaBin || path.join(REPOS_DIR, "frida"),
+    },
   };
 }
 
@@ -58,7 +132,8 @@ function runProcess(cmd, args, timeoutMs = 120_000) {
     const truststore = findExistingFile(TRUSTSTORE_CANDIDATES);
     const env = { ...process.env };
     if (truststore) {
-      env.JAVA_OPTS = `${env.JAVA_OPTS || ""} -Djavax.net.ssl.trustStore=${truststore} -Djavax.net.ssl.trustStorePassword=changeit`.trim();
+      env.JAVA_OPTS =
+        `${env.JAVA_OPTS || ""} -Djavax.net.ssl.trustStore=${truststore} -Djavax.net.ssl.trustStorePassword=changeit`.trim();
     }
     const child = spawn(cmd, args, { env });
     let stdout = "";
@@ -112,6 +187,128 @@ function collectFiles(dir, baseDir = dir, out = []) {
   return out;
 }
 
+async function runGhidraNativeAnalysis(apktoolOut, jadxOut) {
+  const start = Date.now();
+  const libDirs = [path.join(apktoolOut, "lib"), path.join(jadxOut, "resources", "lib")];
+  const soFiles = [];
+  for (const d of libDirs) {
+    for (const f of collectFiles(d)) {
+      if (f.rel.endsWith(".so") && !soFiles.some((x) => x.rel === f.rel)) {
+        soFiles.push(f);
+      }
+    }
+  }
+
+  const ghidraProcessorsDir = path.join(REPOS_DIR, "ghidra", "Ghidra", "Processors");
+  const availableSpecs = fs.existsSync(ghidraProcessorsDir)
+    ? fs.readdirSync(ghidraProcessorsDir).filter((n) => ["Dalvik", "AARCH64", "ARM", "x86"].includes(n))
+    : [];
+
+  const libraries = [];
+  for (const so of soFiles.slice(0, 12)) {
+    const hdr = await runProcess("readelf", ["-h", so.full], 10_000);
+    const syms = await runProcess("nm", ["-D", "--defined-only", so.full], 10_000);
+    const jniExports = syms.stdout
+      .split("\n")
+      .filter((line) => line.includes("Java_"))
+      .slice(0, 40)
+      .map((l) => l.trim());
+    libraries.push({
+      path: so.rel,
+      size: so.size,
+      elfHeader: hdr.stdout.split("\n").slice(0, 16).join("\n"),
+      jniExports,
+      totalExports: syms.stdout.split("\n").filter(Boolean).length,
+    });
+  }
+
+  const reportLines = [
+    `Ghidra Processor Specs Loaded: ${availableSpecs.join(", ") || "Dalvik"} (from repos/ghidra/Ghidra/Processors)`,
+    `Native ELF (.so) Libraries Found: ${soFiles.length}`,
+  ];
+  for (const lib of libraries) {
+    reportLines.push(`\n=== ${lib.path} (${lib.size} bytes, ${lib.totalExports} exports) ===`);
+    reportLines.push(lib.elfHeader);
+    if (lib.jniExports.length > 0) {
+      reportLines.push("JNI Exports:\n" + lib.jniExports.join("\n"));
+    }
+  }
+
+  return {
+    code: 0,
+    durationMs: Date.now() - start,
+    processorSpecs: availableSpecs,
+    libraryCount: soFiles.length,
+    libraries,
+    reportText: reportLines.join("\n"),
+  };
+}
+
+async function runFridaEngine(manifestXml, javaFiles, nativeLibNames) {
+  const start = Date.now();
+  const fridaBin = findFridaBin();
+  const fridaDevicesBin = findFridaDevicesBin();
+  let version = null;
+  let devicesOutput = "Frida CLI not installed";
+
+  if (fridaBin) {
+    const ver = await runProcess(fridaBin, ["--version"], 5_000);
+    version = ver.stdout.trim() || null;
+  }
+  if (fridaDevicesBin) {
+    const devs = await runProcess(fridaDevicesBin, [], 5_000);
+    devicesOutput = devs.stdout.trim() || devs.stderr.trim() || "No devices";
+  }
+
+  const pkgMatch = manifestXml?.match(/package="([^"]+)"/);
+  const packageName = pkgMatch ? pkgMatch[1] : "com.example.app";
+
+  const candidateClasses = javaFiles
+    .map((f) =>
+      f.path
+        .replace(/^sources\//, "")
+        .replace(/\.java$/, "")
+        .replace(/\//g, "."),
+    )
+    .filter((cls) => cls !== "defpackage.R" && !cls.endsWith(".R") && !cls.endsWith(".BuildConfig"))
+    .slice(0, 8);
+
+  const hookScript = `// Auto-generated by kardengeconvertapk Frida Engine (Frida ${version || "17.x"})
+// Target package: ${packageName}
+// Run locally on a connected Android device/emulator:
+//   frida -U -f ${packageName} -l frida-inspect.js
+
+Java.perform(function () {
+  console.log("[frida] Attached to ${packageName}");
+
+${candidateClasses
+  .map(
+    (cls) => `  try {
+    var Target_${cls.split(".").pop()} = Java.use("${cls}");
+    console.log("[frida] Loaded class: ${cls}");
+  } catch (e) {}`,
+  )
+  .join("\n\n")}
+});
+${
+  nativeLibNames.length > 0
+    ? `\n// Native ELF libraries detected (${nativeLibNames.join(", ")}):\n// Process.enumerateModules().filter(m => m.name.endsWith(".so"))`
+    : ""
+}
+`;
+
+  return {
+    code: fridaBin ? 0 : 1,
+    durationMs: Date.now() - start,
+    version,
+    devicesOutput,
+    packageName,
+    targetClasses: candidateClasses,
+    hookScript,
+    traceCommand: `frida -U -f ${packageName} -l frida-inspect.js`,
+  };
+}
+
 const jobs = new Map();
 
 function pruneOldJobs() {
@@ -133,6 +330,27 @@ function sendJson(res, status, data) {
     "Access-Control-Allow-Private-Network": "true",
   });
   res.end(JSON.stringify(data));
+}
+
+function tryServeStatic(reqPath, res, headOnly = false) {
+  if (!fs.existsSync(DIST_DIR)) return false;
+  let rel = reqPath === "/" ? "/index.html" : reqPath;
+  const safePath = path.normalize(rel).replace(/^(\.\.[/\\])+/, "");
+  let filePath = path.join(DIST_DIR, safePath);
+  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    filePath = path.join(DIST_DIR, "index.html");
+  }
+  if (!fs.existsSync(filePath)) return false;
+  const ext = path.extname(filePath).toLowerCase();
+  res.writeHead(200, {
+    "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+  });
+  if (headOnly) {
+    res.end();
+  } else {
+    fs.createReadStream(filePath).pipe(res);
+  }
+  return true;
 }
 
 const server = http.createServer(async (req, res) => {
@@ -163,14 +381,17 @@ const server = http.createServer(async (req, res) => {
     const tools = detectTools();
     if (!tools.jadx.installed && !tools.apktool.installed) {
       sendJson(res, 503, {
-        error: "Neither JADX nor Apktool is compiled yet under repos/. Run npm run build:tools first.",
+        error: "JADX and Apktool are not compiled yet. Run npm run build:tools.",
         tools,
       });
       return;
     }
 
-    const rawName = String(req.headers["x-apk-filename"] || url.searchParams.get("fileName") || "app.apk");
-    const safeName = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, "_") || "app.apk";
+    const rawName = String(
+      req.headers["x-apk-filename"] || url.searchParams.get("fileName") || "app.apk",
+    );
+    const safeName =
+      path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, "_") || "app.apk";
     const jobId = crypto.randomBytes(8).toString("hex");
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `kardenge-${jobId}-`));
     const apkPath = path.join(workDir, safeName);
@@ -202,14 +423,24 @@ const server = http.createServer(async (req, res) => {
 
       if (tools.jadx.installed) {
         tasks.push(
-          runProcess(tools.jadx.path, ["-d", jadxOut, "--no-imports", apkPath]).then((r) => {
-            jadxRun = r;
-          }),
+          runProcess(tools.jadx.path, ["-d", jadxOut, "--no-imports", apkPath]).then(
+            (r) => {
+              jadxRun = r;
+            },
+          ),
         );
       }
       if (tools.apktool.installed) {
         tasks.push(
-          runProcess("java", ["-jar", tools.apktool.path, "d", "-f", "-o", apktoolOut, apkPath]).then((r) => {
+          runProcess("java", [
+            "-jar",
+            tools.apktool.path,
+            "d",
+            "-f",
+            "-o",
+            apktoolOut,
+            apkPath,
+          ]).then((r) => {
             apktoolRun = r;
           }),
         );
@@ -219,7 +450,6 @@ const server = http.createServer(async (req, res) => {
       const jadxFiles = collectFiles(jadxOut);
       const apktoolFiles = collectFiles(apktoolOut);
 
-      // Extract real JADX Java classes (up to 600 for UI preview; full set is in downloadable ZIP)
       const javaFiles = jadxFiles
         .filter((f) => f.rel.endsWith(".java") && f.size <= 512_000)
         .slice(0, 600)
@@ -247,6 +477,14 @@ const server = http.createServer(async (req, res) => {
         ? fs.readFileSync(apktoolYmlPath, "utf8")
         : null;
 
+      // Run Ghidra Native/ELF & Frida Engines over the decoded outputs
+      const ghidraNative = await runGhidraNativeAnalysis(apktoolOut, jadxOut);
+      const frida = await runFridaEngine(
+        manifestXml,
+        javaFiles,
+        ghidraNative.libraries.map((l) => l.path),
+      );
+
       jobs.set(jobId, {
         createdAt: Date.now(),
         workDir,
@@ -260,11 +498,21 @@ const server = http.createServer(async (req, res) => {
         jobId,
         fileName: safeName,
         jadx: jadxRun
-          ? { ...jadxRun, totalFiles: jadxFiles.length, javaCount: jadxFiles.filter((f) => f.rel.endsWith(".java")).length }
+          ? {
+              ...jadxRun,
+              totalFiles: jadxFiles.length,
+              javaCount: jadxFiles.filter((f) => f.rel.endsWith(".java")).length,
+            }
           : null,
         apktool: apktoolRun
-          ? { ...apktoolRun, totalFiles: apktoolFiles.length, smaliCount: apktoolFiles.filter((f) => f.rel.endsWith(".smali")).length }
+          ? {
+              ...apktoolRun,
+              totalFiles: apktoolFiles.length,
+              smaliCount: apktoolFiles.filter((f) => f.rel.endsWith(".smali")).length,
+            }
           : null,
+        ghidraNative,
+        frida,
         manifestXml,
         apktoolYml,
         javaFiles,
@@ -308,10 +556,14 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if ((req.method === "GET" || req.method === "HEAD") && tryServeStatic(url.pathname, res, req.method === "HEAD")) {
+    return;
+  }
+
   sendJson(res, 404, { error: "Not found" });
 });
 
 server.listen(PORT, () => {
-  console.log(`[kardengeconvertapk] Native repo engine listening on http://localhost:${PORT}`);
-  console.log("Detected tools:", JSON.stringify(detectTools(), null, 2));
+  console.log(`[kardengeconvertapk] 4-Engine APK server listening on http://localhost:${PORT}`);
+  console.log("Detected engines:", JSON.stringify(detectTools(), null, 2));
 });

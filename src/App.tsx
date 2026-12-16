@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
-  CheckCircle2,
   Code2,
   Cpu,
+  ExternalLink,
   FileCode2,
   FileJson,
-  FolderGit2,
   FolderOpen,
   Lock,
   RefreshCw,
@@ -18,7 +17,6 @@ import { AssetsExplorer } from "./components/AssetsExplorer";
 import { ConversionHub } from "./components/ConversionHub";
 import { ManifestInspector } from "./components/ManifestInspector";
 import { NativeSourceView } from "./components/NativeSourceView";
-import { OpenSourceReposView } from "./components/OpenSourceReposView";
 import { SecurityAuditView } from "./components/SecurityAuditView";
 import { SourceExplorer } from "./components/SourceExplorer";
 import { parseApkBuffer } from "./lib/apk/analyzer";
@@ -33,13 +31,7 @@ import {
 import { createSampleApkBuffer } from "./lib/apk/sampleApk";
 import type { ParsedApkResult } from "./lib/apk/types";
 
-type ActiveTab =
-  | "conversions"
-  | "source"
-  | "manifest"
-  | "assets"
-  | "security"
-  | "repos";
+type ActiveTab = "conversions" | "source" | "manifest" | "assets" | "security";
 
 function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -58,9 +50,8 @@ export function App() {
   const [rawBytes, setRawBytes] = useState<Uint8Array | null>(null);
   const [result, setResult] = useState<ParsedApkResult | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>("conversions");
-  const [showStandaloneRepos, setShowStandaloneRepos] = useState(false);
 
-  // Native engine (local compiled repos/jadx + repos/apktool)
+  // 4-Engine Backend (JADX + Apktool + Ghidra + Frida)
   const [engineUrl, setEngineUrl] = useState<string>(() => getDefaultEngineBaseUrl());
   const [engineHealth, setEngineHealth] = useState<NativeEngineHealth | null>(null);
   const [showEngineConfig, setShowEngineConfig] = useState(false);
@@ -103,7 +94,6 @@ export function App() {
         setResult(parsed);
         setActiveTab("conversions");
 
-        // Automatically run real JADX + Apktool if local native engine is online
         const cleanUrl = engineUrl.replace(/\/+$/, "");
         const health = await checkNativeEngineHealth(cleanUrl);
         setEngineHealth(health);
@@ -173,7 +163,6 @@ export function App() {
               setRawBytes(null);
               setNativeResult(null);
               setErrorMsg(null);
-              setShowStandaloneRepos(false);
             }}
             className="flex items-center gap-2.5 text-left cursor-pointer"
           >
@@ -196,32 +185,16 @@ export function App() {
             <button
               type="button"
               onClick={() => setShowEngineConfig((v) => !v)}
-              className={`hidden md:inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium ring-1 transition-colors cursor-pointer ${
+              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium ring-1 transition-colors cursor-pointer ${
                 nativeToolsReady
                   ? "bg-[#ECFDF5] text-[#047857] ring-[#A7F3D0]"
                   : "bg-[#FAFAFA] text-[#757575] ring-[#EDEDED] hover:text-[#151515]"
               }`}
             >
               <Cpu className="h-3.5 w-3.5" />
-              {nativeToolsReady ? "JADX + Apktool Online" : "Browser Engine"}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (result) {
-                  setActiveTab("repos");
-                } else {
-                  setShowStandaloneRepos((prev) => !prev);
-                }
-              }}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium ring-1 transition-colors cursor-pointer ${
-                (result && activeTab === "repos") || (!result && showStandaloneRepos)
-                  ? "bg-[#E5F0FF] text-[#1F78FF] ring-[#BFDBFE]"
-                  : "bg-white text-[#151515] ring-[#EDEDED] hover:bg-[#F5F5F5]"
-              }`}
-            >
-              <FolderGit2 className="h-3.5 w-3.5" />
-              RE Repos (4)
+              {nativeToolsReady
+                ? "Engines Active: JADX · Apktool · Ghidra · Frida"
+                : "Engine: Browser Fallback"}
             </button>
             <button
               type="button"
@@ -255,22 +228,22 @@ export function App() {
         </div>
       </header>
 
-      {/* Optional Native Engine Config Drawer */}
+      {/* Engine Connection & Status Drawer */}
       {showEngineConfig && (
         <div className="border-b border-[#EDEDED] bg-[#FAFAFA] py-3">
-          <div className="container-7xl flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+          <div className="container-7xl flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
             <div className="space-y-1">
               <div className="font-medium text-[#151515] flex items-center gap-2">
                 <Lock className="h-3.5 w-3.5 text-[#1F78FF]" />
-                Native Decompiler Backend (<code>repos/jadx</code> &amp; <code>repos/apktool</code>)
+                4-Repo Decompiler Engine Pipeline (JADX + Apktool + Ghidra + Frida)
               </div>
               <p className="text-[#757575]">
                 {nativeToolsReady
-                  ? `Connected! JADX (${engineHealth?.tools.jadx.installed ? "ready" : "missing"}) & Apktool (${engineHealth?.tools.apktool.installed ? "ready" : "missing"}) run automatically on uploaded APKs.`
-                  : "Running in Browser-only mode. To run real compiled JADX + Apktool locally, start the companion server: npm run build:tools && npm run server"}
+                  ? "All native engines are active and automatically decode uploaded APKs."
+                  : "Not connected to the local native engine on :4177. Start locally with `npm run server` or open http://localhost:4177 directly."}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 value={engineUrl}
@@ -284,8 +257,15 @@ export function App() {
                 className="inline-flex h-8 items-center gap-1 rounded-lg bg-white px-3 font-medium text-[#151515] ring-1 ring-[#EDEDED] hover:bg-[#F5F5F5] cursor-pointer"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Test
+                Reconnect
               </button>
+              <a
+                href="http://localhost:4177"
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#151515] px-3 font-medium text-white hover:bg-[#2a2a2a]"
+              >
+                Open :4177
+                <ExternalLink className="h-3 w-3" />
+              </a>
             </div>
           </div>
         </div>
@@ -317,24 +297,20 @@ export function App() {
             </div>
           )}
 
-          {/* Standalone Open-Source RE Repos Explorer */}
-          {!result && !isParsing && showStandaloneRepos && <OpenSourceReposView />}
-
           {/* Empty State / Landing */}
-          {!result && !isParsing && !showStandaloneRepos && (
+          {!result && !isParsing && (
             <div className="space-y-10">
               <div className="max-w-3xl space-y-3 pt-2">
                 <div className="inline-flex items-center gap-1.5 rounded-full bg-[#E5F0FF] px-2.5 py-0.5 text-xs font-medium text-[#1F78FF]">
                   {nativeToolsReady
-                    ? "Native JADX + Apktool Connected • Browser Fallback Ready"
-                    : "In-Browser Binary AXML, DEX & Resource Engine"}
+                    ? "JADX + Apktool + Ghidra + Frida Engines Active"
+                    : "Browser DEX/AXML Engine • Connect :4177 for Native JADX/Apktool/Ghidra/Frida"}
                 </div>
                 <h1 className="type-h1 text-[#151515]">
-                  Turn any <span className="font-mono text-[0.9em]">.apk</span> into open-source code, manifests, assets &amp; audit reports.
+                  Turn any <span className="font-mono text-[0.9em]">.apk</span> into open-source code, manifests, assets &amp; native audits.
                 </h1>
                 <p className="type-body-md text-[#757575] max-w-2xl">
-                  Drop an Android package below to decompile Dalvik bytecode into Java and Smali, decode binary{" "}
-                  <code>AndroidManifest.xml</code>, extract icons and assets, and browse the upstream open-source tools (JADX, Apktool, Ghidra, Frida).
+                  Drop an Android package below to run our 4-engine decoding pipeline—producing Java source (JADX), Smali &amp; decoded XML (Apktool), native ELF symbol analysis (Ghidra), and Frida instrumentation hooks.
                 </p>
               </div>
 
@@ -360,7 +336,7 @@ export function App() {
                   <Upload className="h-5 w-5 text-[#151515]" />
                 </div>
                 <h2 className="mt-4 text-base font-medium text-[#151515]">
-                  Drop an .apk file here to start converting
+                  Drop an .apk file here to decode with the engines
                 </h2>
                 <p className="mt-1 type-body-sm text-[#757575]">
                   Supports multi-DEX, Kotlin, Jetpack Compose, Flutter, React Native, Unity &amp; NDK packages.
@@ -385,42 +361,42 @@ export function App() {
                 </div>
               </div>
 
-              {/* Capabilities overview */}
+              {/* Active Engines Grid */}
               <div className="space-y-3">
                 <div className="type-body-sm font-medium text-[#757575] uppercase tracking-wider">
-                  Supported Conversions &amp; Exports
+                  Active Decoding Engines &amp; Outputs
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {[
                     {
                       icon: Code2,
-                      title: "APK → Open-Source Gradle Project",
-                      desc: "Generates a full Android Studio folder layout with Java classes, Smali, decoded XMLs, and Gradle KTS.",
+                      title: "JADX Engine → Java Source",
+                      desc: "Decompiles classes*.dex into clean Java classes, R.java resource maps, and Gradle project archives.",
                     },
                     {
                       icon: FileCode2,
-                      title: "APK → Java & Dalvik Smali",
-                      desc: "Decompiles via real JADX + Apktool when connected locally, or instant client-side DEX parsing anywhere.",
+                      title: "Apktool Engine → Smali & XML",
+                      desc: "Decodes binary AndroidManifest.xml, resources.arsc, res/ layouts, and disassembles DEX to Smali.",
+                    },
+                    {
+                      icon: Cpu,
+                      title: "Ghidra Engine → Native .so ELF",
+                      desc: "Analyzes ARM64/ARM/x86 shared libraries under lib/ and extracts JNI Java_* symbol exports.",
                     },
                     {
                       icon: FileJson,
-                      title: "APK → Decoded AndroidManifest.xml",
-                      desc: "Turns binary AXML into clean UTF-8 XML with resolved resource references and intent-filter breakdown.",
+                      title: "Frida Engine → Runtime Hooks",
+                      desc: "Synthesizes targeted frida-inspect.js scripts and probes connected USB/ADB Android devices.",
                     },
                     {
                       icon: FolderOpen,
-                      title: "APK → Icons, Drawables & Assets",
-                      desc: "Parses resources.arsc and lets you preview or download PNG/WebP icons, JSON configs, and native .so libs.",
+                      title: "Assets, Drawables & Archive",
+                      desc: "Previews extracted icons, JSON configs, and lets you download individual files or clean .zip bundles.",
                     },
                     {
                       icon: ShieldCheck,
-                      title: "APK → Security & Stack Audit",
-                      desc: "Detects frameworks, v1/v2/v3 signing blocks, exported components, permissions, and embedded endpoints.",
-                    },
-                    {
-                      icon: CheckCircle2,
-                      title: "Open-Source RE Repositories",
-                      desc: "Browse exact upstream code of JADX, Apktool, Ghidra, and Frida right inside the web app.",
+                      title: "Manifest & Security Audit",
+                      desc: "Checks v1/v2/v3 signatures, dangerous permissions, exported components, and embedded endpoints.",
                     },
                   ].map((item) => {
                     const Icon = item.icon;
@@ -463,12 +439,12 @@ export function App() {
                     )}
                     {nativeRunning && (
                       <span className="type-code rounded bg-[#FFFBEB] px-2 py-0.5 text-[11px] text-[#B45309]">
-                        Running JADX + Apktool...
+                        Running JADX · Apktool · Ghidra · Frida...
                       </span>
                     )}
                     {nativeResult && (
                       <span className="type-code rounded bg-[#ECFDF5] px-2 py-0.5 text-[11px] text-[#047857]">
-                        JADX + Apktool Ready
+                        4-Engine Decode Complete
                       </span>
                     )}
                     {result.frameworks.map((fw) => (
@@ -497,7 +473,7 @@ export function App() {
 
               {nativeError && (
                 <div className="rounded-xl bg-[#FFFBEB] p-3.5 ring-1 ring-[#FDE68A] text-xs text-[#B45309]">
-                  Native JADX/Apktool run note: {nativeError} (browser parser results remain available below).
+                  Native engine run note: {nativeError} (browser parser results remain available below).
                 </div>
               )}
 
@@ -506,11 +482,10 @@ export function App() {
                 {(
                   [
                     { id: "conversions", label: "Conversions & Downloads" },
-                    { id: "source", label: `Source Code (${totalClasses})` },
+                    { id: "source", label: `Decompiled Code (${totalClasses})` },
                     { id: "manifest", label: "Manifest & XML" },
                     { id: "assets", label: `Assets & Files (${result.totalEntries})` },
                     { id: "security", label: `Security & Audit (${result.findings.length})` },
-                    { id: "repos", label: "Open-Source RE Repos (4)" },
                   ] as Array<{ id: ActiveTab; label: string }>
                 ).map((tab) => (
                   <button
@@ -551,7 +526,7 @@ export function App() {
                             : "bg-white text-[#151515] ring-[#EDEDED]"
                         }`}
                       >
-                        Native JADX &amp; Apktool
+                        Native Engines (JADX · Apktool · Ghidra · Frida)
                       </button>
                       <button
                         type="button"
@@ -590,12 +565,6 @@ export function App() {
                 />
               )}
               {activeTab === "security" && <SecurityAuditView result={result} />}
-              {activeTab === "repos" && (
-                <OpenSourceReposView
-                  apkFileName={result.fileName}
-                  packageName={result.manifest.packageName}
-                />
-              )}
             </div>
           )}
         </div>
@@ -605,10 +574,10 @@ export function App() {
       <footer className="border-t border-[#EDEDED] py-5 bg-white">
         <div className="container-7xl flex flex-col sm:flex-row items-center justify-between gap-2 type-body-sm text-[#757575]">
           <span>
-            kardengeconvertapk — Client-side &amp; local-native APK decompiler, AXML decoder &amp; RE repository explorer.
+            kardengeconvertapk — APK decoder &amp; converter powered by JADX, Apktool, Ghidra &amp; Frida engines.
           </span>
           <span className="type-code">
-            {nativeToolsReady ? "Native JADX + Apktool active" : "Browser mode active"}
+            {nativeToolsReady ? "4-Engine Pipeline Active" : "Browser Fallback Active"}
           </span>
         </div>
       </footer>

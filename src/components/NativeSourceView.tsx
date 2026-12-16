@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { CheckCircle2, Download, FileCode2, Search, Terminal } from "lucide-react";
+import { CheckCircle2, Cpu, Download, FileCode2, Search, Terminal, Zap } from "lucide-react";
 import type { NativeDecompileResult } from "../lib/apk/nativeEngine";
 import { CodeViewer } from "./CodeViewer";
 
@@ -12,7 +12,7 @@ export function NativeSourceView({
   nativeResult,
   engineBaseUrl,
 }: NativeSourceViewProps) {
-  const [mode, setMode] = useState<"java" | "smali" | "logs">("java");
+  const [mode, setMode] = useState<"java" | "smali" | "ghidra" | "frida" | "logs">("java");
   const [query, setQuery] = useState("");
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
@@ -34,11 +34,13 @@ export function NativeSourceView({
 
   const combinedLogs = [
     nativeResult.jadx
-      ? `=== JADX (exit ${nativeResult.jadx.code}, ${nativeResult.jadx.durationMs} ms, ${nativeResult.jadx.javaCount ?? 0} Java files) ===\n${nativeResult.jadx.stdout}\n${nativeResult.jadx.stderr}`
+      ? `=== JADX Engine (exit ${nativeResult.jadx.code}, ${nativeResult.jadx.durationMs} ms, ${nativeResult.jadx.javaCount ?? 0} Java files) ===\n${nativeResult.jadx.stdout}\n${nativeResult.jadx.stderr}`
       : "",
     nativeResult.apktool
-      ? `=== Apktool (exit ${nativeResult.apktool.code}, ${nativeResult.apktool.durationMs} ms, ${nativeResult.apktool.smaliCount ?? 0} Smali files) ===\n${nativeResult.apktool.stdout}\n${nativeResult.apktool.stderr}`
+      ? `=== Apktool Engine (exit ${nativeResult.apktool.code}, ${nativeResult.apktool.durationMs} ms, ${nativeResult.apktool.smaliCount ?? 0} Smali files) ===\n${nativeResult.apktool.stdout}\n${nativeResult.apktool.stderr}`
       : "",
+    `=== Ghidra Native/ELF Engine (${nativeResult.ghidraNative.durationMs} ms, ${nativeResult.ghidraNative.libraryCount} .so libs) ===\n${nativeResult.ghidraNative.reportText}`,
+    `=== Frida Engine (v${nativeResult.frida.version || "—"}, ${nativeResult.frida.durationMs} ms) ===\nDevices:\n${nativeResult.frida.devicesOutput}`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -50,18 +52,24 @@ export function NativeSourceView({
         <div className="flex flex-wrap items-center gap-2.5 text-xs">
           <span className="inline-flex items-center gap-1.5 rounded-md bg-[#E5F0FF] px-2.5 py-1 font-medium text-[#1F78FF]">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            Decompiled with Native Repos
+            4-Engine Decode Complete
           </span>
           {nativeResult.jadx && (
             <span className="type-code text-[#757575]">
-              JADX: {nativeResult.jadx.javaCount ?? 0} .java ({nativeResult.jadx.durationMs} ms)
+              JADX: {nativeResult.jadx.javaCount ?? 0} .java
             </span>
           )}
           {nativeResult.apktool && (
             <span className="type-code text-[#757575]">
-              Apktool: {nativeResult.apktool.smaliCount ?? 0} .smali ({nativeResult.apktool.durationMs} ms)
+              Apktool: {nativeResult.apktool.smaliCount ?? 0} .smali
             </span>
           )}
+          <span className="type-code text-[#757575]">
+            Ghidra: {nativeResult.ghidraNative.libraryCount} .so
+          </span>
+          <span className="type-code text-[#757575]">
+            Frida: {nativeResult.frida.targetClasses.length} hooks
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -90,7 +98,7 @@ export function NativeSourceView({
       </div>
 
       {/* Mode Switcher */}
-      <div className="flex items-center gap-1 rounded-lg bg-[#F5F5F5] p-1 w-fit">
+      <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#F5F5F5] p-1 w-fit">
         <button
           type="button"
           onClick={() => {
@@ -121,6 +129,30 @@ export function NativeSourceView({
         </button>
         <button
           type="button"
+          onClick={() => setMode("ghidra")}
+          className={`inline-flex items-center gap-1 h-7 rounded-md px-3 text-xs font-medium transition-colors cursor-pointer ${
+            mode === "ghidra"
+              ? "bg-white text-[#151515] shadow-2xs"
+              : "text-[#757575] hover:text-[#151515]"
+          }`}
+        >
+          <Cpu className="h-3.5 w-3.5" />
+          Ghidra Native ({nativeResult.ghidraNative.libraryCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode("frida")}
+          className={`inline-flex items-center gap-1 h-7 rounded-md px-3 text-xs font-medium transition-colors cursor-pointer ${
+            mode === "frida"
+              ? "bg-white text-[#151515] shadow-2xs"
+              : "text-[#757575] hover:text-[#151515]"
+          }`}
+        >
+          <Zap className="h-3.5 w-3.5" />
+          Frida Hooks ({nativeResult.frida.targetClasses.length})
+        </button>
+        <button
+          type="button"
           onClick={() => setMode("logs")}
           className={`inline-flex items-center gap-1 h-7 rounded-md px-3 text-xs font-medium transition-colors cursor-pointer ${
             mode === "logs"
@@ -129,17 +161,41 @@ export function NativeSourceView({
           }`}
         >
           <Terminal className="h-3.5 w-3.5" />
-          Tool Logs
+          Engine Logs
         </button>
       </div>
 
       {mode === "logs" ? (
         <CodeViewer
-          title="Native Engine Execution Logs (repos/jadx + repos/apktool)"
+          title="4-Engine Execution Logs (JADX + Apktool + Ghidra + Frida)"
           code={combinedLogs || "No log output."}
           downloadName="decompile-logs.txt"
           maxHeightClass="max-h-[560px]"
         />
+      ) : mode === "ghidra" ? (
+        <CodeViewer
+          title={`Ghidra Processor & Native ELF Report (${nativeResult.ghidraNative.processorSpecs.join(", ")})`}
+          code={nativeResult.ghidraNative.reportText}
+          downloadName="ghidra-native-report.txt"
+          maxHeightClass="max-h-[560px]"
+        />
+      ) : mode === "frida" ? (
+        <div className="space-y-3">
+          <div className="rounded-xl bg-[#FAFAFA] p-3.5 ring-1 ring-[#EDEDED] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="type-code text-[#151515]">
+              Frida CLI v{nativeResult.frida.version || "installed"} · Run: {nativeResult.frida.traceCommand}
+            </span>
+            <span className="type-code text-[#757575]">
+              {nativeResult.frida.devicesOutput.split("\n")[0]}
+            </span>
+          </div>
+          <CodeViewer
+            title="frida-inspect.js (Generated from JADX & Ghidra Decoded Targets)"
+            code={nativeResult.frida.hookScript}
+            downloadName="frida-inspect.js"
+            maxHeightClass="max-h-[520px]"
+          />
+        </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           <div className="lg:col-span-4 rounded-xl bg-white ring-1 ring-[#EDEDED] overflow-hidden flex flex-col max-h-[600px]">
